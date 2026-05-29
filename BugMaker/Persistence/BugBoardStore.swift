@@ -8,7 +8,6 @@ import UniformTypeIdentifiers
 final class BugBoardStore {
     var records: [BugRecord] = []
     var selectedRecordID: UUID?
-    var focusedStatus: BoardStatus?
     var searchText = ""
     var lastErrorMessage: String?
     var settings = AISettingsStore()
@@ -24,14 +23,6 @@ final class BugBoardStore {
     var selectedRecord: BugRecord? {
         guard let selectedRecordID else { return nil }
         return records.first { $0.id == selectedRecordID }
-    }
-
-    var visibleStatuses: [BoardStatus] {
-        if let focusedStatus {
-            return [focusedStatus]
-        }
-
-        return BoardStatus.allCases
     }
 
     func records(for status: BoardStatus) -> [BugRecord] {
@@ -213,6 +204,15 @@ final class BugBoardStore {
     private func load() {
         do {
             records = try repository.loadRecords()
+            if records.isEmpty {
+                let recoveredRecords = try repository.recoverRecordsFromOrphanAttachments()
+                if !recoveredRecords.isEmpty {
+                    records = recoveredRecords
+                    lastErrorMessage = "已从本地附件恢复 \(recoveredRecords.count) 条记录。"
+                    save()
+                }
+            }
+            normalizeLegacyExtractionErrors()
             selectedRecordID = records.first?.id
         } catch {
             showError(error)
@@ -293,6 +293,18 @@ final class BugBoardStore {
             lastErrorMessage = description
         } else {
             lastErrorMessage = error.localizedDescription
+        }
+    }
+
+    private func normalizeLegacyExtractionErrors() {
+        var didChange = false
+        for index in records.indices where records[index].aiErrorMessage == "The data couldn’t be read because it isn’t in the correct format." {
+            records[index].aiErrorMessage = "上一版无法解析 AI 服务返回。请重新执行 AI 提取；如果仍失败，会显示更具体的 Endpoint 或 JSON 草稿格式原因。"
+            didChange = true
+        }
+
+        if didChange {
+            save()
         }
     }
 }

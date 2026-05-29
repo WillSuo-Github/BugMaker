@@ -9,7 +9,7 @@ struct BugMakerApp: App {
     var body: some Scene {
         WindowGroup("BugMaker", id: "main") {
             ContentView(store: store)
-                .frame(minWidth: 1120, minHeight: 720)
+                .frame(minWidth: 860, minHeight: 720)
         }
         .commands {
             CommandGroup(after: .newItem) {

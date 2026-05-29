@@ -4,14 +4,12 @@ struct ContentView: View {
     @Bindable var store: BugBoardStore
 
     var body: some View {
-        NavigationSplitView {
-            SidebarView(store: store)
-        } detail: {
-            HSplitView {
-                BoardView(store: store)
-                    .frame(minWidth: 620)
+        HSplitView {
+            BoardView(store: store)
+                .frame(minWidth: 720)
 
-                detailPane
+            if let index = selectedRecordIndex {
+                BugDetailView(record: $store.records[index], store: store)
                     .frame(minWidth: 360, idealWidth: 420, maxWidth: 520)
             }
         }
@@ -70,15 +68,6 @@ struct ContentView: View {
         }
     }
 
-    @ViewBuilder
-    private var detailPane: some View {
-        if let index = selectedRecordIndex {
-            BugDetailView(record: $store.records[index], store: store)
-        } else {
-            EmptyDetailView()
-        }
-    }
-
     private var selectedRecordIndex: Int? {
         guard let selectedRecordID = store.selectedRecordID else {
             return nil
@@ -95,21 +84,5 @@ struct ContentView: View {
                 store.lastErrorMessage = nil
             }
         }
-    }
-}
-
-private struct EmptyDetailView: View {
-    var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "sidebar.right")
-                .font(.system(size: 32))
-                .foregroundStyle(.secondary)
-            Text("选择一条 Bug")
-                .font(.headline)
-            Text("右侧会显示 AI 草稿、附件和可编辑字段。")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

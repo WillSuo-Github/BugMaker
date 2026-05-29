@@ -35,7 +35,13 @@ struct OpenAICompatibleBugExtractor {
             throw ExtractionError.serviceError(body)
         }
 
-        let decoded = try JSONDecoder().decode(ChatCompletionResponse.self, from: data)
+        let decoded: ChatCompletionResponse
+        do {
+            decoded = try JSONDecoder().decode(ChatCompletionResponse.self, from: data)
+        } catch {
+            throw ExtractionError.responseDecodingFailed(Self.snippet(from: data))
+        }
+
         guard let content = decoded.choices.first?.message.content, !content.isEmpty else {
             throw ExtractionError.emptyResponse
         }
@@ -71,7 +77,13 @@ struct OpenAICompatibleBugExtractor {
             throw ExtractionError.emptyResponse
         }
 
-        let payload = try JSONDecoder().decode(AIDraftPayload.self, from: data)
+        let payload: AIDraftPayload
+        do {
+            payload = try JSONDecoder().decode(AIDraftPayload.self, from: data)
+        } catch {
+            throw ExtractionError.draftDecodingFailed(Self.snippet(from: json))
+        }
+
         return BugExtractionDraft(
             title: payload.title?.trimmedNonEmpty ?? "未命名 Bug",
             summary: payload.summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
@@ -102,6 +114,21 @@ struct OpenAICompatibleBugExtractor {
         return String(text[start...end])
     }
 
+    private static func snippet(from data: Data, limit: Int = 700) -> String {
+        snippet(from: String(data: data, encoding: .utf8) ?? "<non-utf8 response>", limit: limit)
+    }
+
+    private static func snippet(from text: String, limit: Int = 700) -> String {
+        let compact = text
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard compact.count > limit else {
+            return compact
+        }
+
+        return "\(compact.prefix(limit))..."
+    }
+
     private var systemPrompt: String {
         """
         你是一个面向独立开发者的 bug triage 助手。你的任务是从用户聊天截图或应用截图中整理 bug 记录草稿。
@@ -116,6 +143,8 @@ enum ExtractionError: LocalizedError {
     case invalidResponse
     case emptyResponse
     case serviceError(String)
+    case responseDecodingFailed(String)
+    case draftDecodingFailed(String)
 
     var errorDescription: String? {
         switch self {
@@ -127,6 +156,10 @@ enum ExtractionError: LocalizedError {
             "AI 服务没有返回可用内容"
         case .serviceError(let message):
             "AI 服务请求失败：\(message)"
+        case .responseDecodingFailed(let message):
+            "AI 服务返回的不是 OpenAI-compatible chat/completions 格式。请检查 Endpoint 是否类似 /v1/chat/completions。返回片段：\(message)"
+        case .draftDecodingFailed(let message):
+            "AI 返回了内容，但不是可识别的 Bug JSON 草稿。返回片段：\(message)"
         }
     }
 }
@@ -208,6 +241,15 @@ private struct ChatCompletionResponse: Decodable {
 
     struct Message: Decodable {
         var content: String?
+
+        enum CodingKeys: String, CodingKey {
+            case content
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            content = try container.decodeIfPresent(FlexibleMessageContent.self, forKey: .content)?.text
+        }
     }
 }
 
@@ -220,6 +262,169 @@ private struct AIDraftPayload: Decodable {
     var affectedModule: String?
     var severity: String?
     var confidence: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case title
+        case summary
+        case description
+        case reproductionSteps
+        case reproduction_steps
+        case steps
+        case expectedResult
+        case expected_result
+        case actualResult
+        case actual_result
+        case affectedModule
+        case affected_module
+        case module
+        case severity
+        case confidence
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        title = container.decodeFlexibleStringIfPresent(forKey: .title)
+        summary = container.decodeFlexibleStringIfPresent(forKey: .summary)
+            ?? container.decodeFlexibleStringIfPresent(forKey: .description)
+        reproductionSteps = container.decodeFlexibleStringArrayIfPresent(forKeys: [.reproductionSteps, .reproduction_steps, .steps])
+        expectedResult = container.decodeFlexibleStringIfPresent(forKey: .expectedResult)
+            ?? container.decodeFlexibleStringIfPresent(forKey: .expected_result)
+        actualResult = container.decodeFlexibleStringIfPresent(forKey: .actualResult)
+            ?? container.decodeFlexibleStringIfPresent(forKey: .actual_result)
+        affectedModule = container.decodeFlexibleStringIfPresent(forKey: .affectedModule)
+            ?? container.decodeFlexibleStringIfPresent(forKey: .affected_module)
+            ?? container.decodeFlexibleStringIfPresent(forKey: .module)
+        severity = container.decodeFlexibleStringIfPresent(forKey: .severity)
+        confidence = container.decodeFlexibleDoubleIfPresent(forKey: .confidence)
+    }
+}
+
+private enum FlexibleMessageContent: Decodable {
+    case text(String)
+    case parts([String])
+
+    var text: String {
+        switch self {
+        case .text(let text):
+            text
+        case .parts(let parts):
+            parts.joined(separator: "\n")
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let singleValueContainer = try decoder.singleValueContainer()
+        if let text = try? singleValueContainer.decode(String.self) {
+            self = .text(text)
+            return
+        }
+
+        if let parts = try? singleValueContainer.decode([MessageContentPart].self) {
+            self = .parts(parts.compactMap(\.text))
+            return
+        }
+
+        self = .text("")
+    }
+}
+
+private struct MessageContentPart: Decodable {
+    var text: String?
+}
+
+private enum FlexibleStringValue: Decodable {
+    case string(String)
+    case number(Double)
+    case bool(Bool)
+
+    var stringValue: String {
+        switch self {
+        case .string(let value):
+            value
+        case .number(let value):
+            value.formatted()
+        case .bool(let value):
+            value ? "true" : "false"
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+
+        if let value = try? container.decode(String.self) {
+            self = .string(value)
+        } else if let value = try? container.decode(Double.self) {
+            self = .number(value)
+        } else {
+            self = .bool(try container.decode(Bool.self))
+        }
+    }
+}
+
+private extension KeyedDecodingContainer {
+    func decodeFlexibleStringIfPresent(forKey key: Key) -> String? {
+        guard let value = try? decodeIfPresent(FlexibleStringValue.self, forKey: key) else {
+            return nil
+        }
+
+        let trimmed = value.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    func decodeFlexibleStringArrayIfPresent(forKeys keys: [Key]) -> [String]? {
+        for key in keys {
+            if let values = try? decodeIfPresent([FlexibleStringValue].self, forKey: key) {
+                let normalized = values
+                    .map(\.stringValue)
+                    .flatMap(Self.splitSteps)
+                if !normalized.isEmpty {
+                    return normalized
+                }
+            }
+
+            if let value = decodeFlexibleStringIfPresent(forKey: key) {
+                let normalized = Self.splitSteps(value)
+                if !normalized.isEmpty {
+                    return normalized
+                }
+            }
+        }
+
+        return nil
+    }
+
+    func decodeFlexibleDoubleIfPresent(forKey key: Key) -> Double? {
+        if let value = try? decodeIfPresent(Double.self, forKey: key) {
+            return value
+        }
+
+        guard let text = decodeFlexibleStringIfPresent(forKey: key) else {
+            return nil
+        }
+
+        let normalized = text
+            .replacingOccurrences(of: "%", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = Double(normalized) else {
+            return nil
+        }
+
+        return text.contains("%") ? value / 100 : value
+    }
+
+    private static func splitSteps(_ value: String) -> [String] {
+        value
+            .components(separatedBy: .newlines)
+            .map {
+                $0.replacingOccurrences(
+                    of: #"^\s*(?:[-*]|\d+[\.)、])\s*"#,
+                    with: "",
+                    options: .regularExpression
+                )
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            .filter { !$0.isEmpty }
+    }
 }
 
 private extension String {

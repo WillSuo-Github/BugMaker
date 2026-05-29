@@ -6,7 +6,7 @@ struct BoardView: View {
     var body: some View {
         ScrollView(.horizontal) {
             HStack(alignment: .top, spacing: 12) {
-                ForEach(store.visibleStatuses) { status in
+                ForEach(BoardStatus.allCases) { status in
                     BugColumnView(status: status, store: store)
                 }
             }
